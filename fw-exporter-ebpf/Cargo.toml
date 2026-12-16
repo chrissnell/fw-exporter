@@ -1,0 +1,37 @@
+[package]
+name = "fw-exporter-ebpf"
+description = "BPF programs for fw-exporter, built for bpfel-unknown-none"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Not a member of the host workspace (see ../Cargo.toml `exclude`): it needs a
+# nightly toolchain, -Z build-std=core and bpf-linker.
+[workspace]
+
+[dependencies]
+aya-ebpf = "0.3.0"
+
+[[bin]]
+name = "fw-exporter-ebpf"
+path = "src/main.rs"
+test = false
+bench = false
+
+[profile.dev]
+opt-level = 3
+debug = false
+debug-assertions = false
+overflow-checks = false
+lto = true
+panic = "abort"
+incremental = false
+codegen-units = 1
+
+# debug = 2 keeps the BTF that bpf-linker emits with --btf; it is not stripped.
+[profile.release]
+debug = 2
+lto = true
+panic = "abort"
+codegen-units = 1

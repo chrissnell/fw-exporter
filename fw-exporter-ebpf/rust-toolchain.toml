@@ -1,0 +1,6 @@
+# LLVM major must match bpf-linker's: nightly-2026-12-15 ships LLVM 23.1.7,
+# nixpkgs' bpf-linker 0.13.0 links LLVM 23.1.6. flake.nix reads this file.
+[toolchain]
+channel = "nightly-2026-12-15"
+components = ["rust-src"]
+profile = "minimal"

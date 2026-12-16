@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["fw-exporter", "fw-exporter-common"]
+members = ["fw-exporter", "fw-exporter-common", "xtask"]
 # Built for bpfel-unknown-none with nightly + bpf-linker; never part of a host build.
 exclude = ["fw-exporter-ebpf"]
 

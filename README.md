@@ -55,6 +55,30 @@ cargo test
 The exporter runs on Linux; the parsers and metric code build and test on
 macOS too.
 
+### BPF program
+
+`fw-exporter-ebpf` needs the nightly pinned in
+`fw-exporter-ebpf/rust-toolchain.toml` (with `rust-src`, for
+`-Z build-std=core`) and a `bpf-linker` built against the same LLVM major
+version. On Linux, `fw-exporter/build.rs` stages the object for embedding. If
+no object is found it prints a warning and builds without the drops program.
+
+```
+nix develop               # stable cargo, the pinned nightly, bpf-linker
+cargo xtask build-ebpf    # -> fw-exporter-ebpf/target/bpfel-unknown-none/release/fw-exporter-ebpf
+cargo build --release
+```
+
+Outside Nix, `cargo xtask build-ebpf` uses `rustup run <pinned nightly>`.
+`bpf-linker` must be on `PATH`.
+
+### Nix
+
+```
+nix build .#ebpf       # the BPF object: result/fw-exporter-ebpf.o
+nix build              # fw-exporter, built with that object (FW_EXPORTER_EBPF_OBJ)
+```
+
 ## License
 
 MIT
