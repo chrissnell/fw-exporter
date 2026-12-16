@@ -81,17 +81,27 @@
             inherit src;
             pname = "fw-exporter";
             strictDeps = true;
-            cargoExtraArgs = "--locked --package fw-exporter";
+            cargoExtraArgs = "--locked --workspace";
           };
 
+          # Built once for the whole workspace and shared by the package and checks.
           cargoArtifacts = craneLib.buildDepsOnly commonArgs;
 
+          # fw-exporter/build.rs copies the object into OUT_DIR for
+          # include_bytes_aligned! and sets cfg(fw_exporter_ebpf). Kept out of
+          # buildDepsOnly, whose build scripts are dummies, so a BPF change
+          # doesn't rebuild the dependencies.
+          withObj = commonArgs // {
+            inherit cargoArtifacts;
+            FW_EXPORTER_EBPF_OBJ = "${ebpf}/fw-exporter-ebpf.o";
+          };
+
           fw-exporter = craneLib.buildPackage (
-            commonArgs
+            withObj
             // {
-              inherit cargoArtifacts;
-              # fw-exporter/build.rs copies this into OUT_DIR for include_bytes_aligned!.
-              FW_EXPORTER_EBPF_OBJ = "${ebpf}/fw-exporter-ebpf.o";
+              cargoExtraArgs = "--locked --package fw-exporter";
+              # checks.tests runs the suite.
+              doCheck = false;
               postBuild = ''
                 staged=$(find target -path '*/out/fw-exporter-ebpf.o')
                 [ -n "$staged" ] || { echo "build.rs did not stage the BPF object" >&2; exit 1; }
@@ -100,8 +110,39 @@
               meta.mainProgram = "fw-exporter";
             }
           );
+
+          # Checks keep only their success, not a copy of target/.
+          checkArgs = withObj // {
+            doInstallCargoArtifacts = false;
+          };
+
+          checks = {
+            inherit ebpf fw-exporter;
+
+            tests = craneLib.cargoTest checkArgs;
+
+            clippy = craneLib.cargoClippy (
+              checkArgs
+              // {
+                cargoClippyExtraArgs = "--all-targets -- -D warnings";
+              }
+            );
+
+            fmt = craneLib.cargoFmt (
+              commonArgs
+              // {
+                cargoExtraArgs = "--all";
+                # The BPF crate is outside the workspace, so --all misses it.
+                postBuild = ''
+                  rustfmt --edition 2024 --check fw-exporter-ebpf/src/main.rs
+                '';
+              }
+            );
+          };
         in
         {
+          inherit checks;
+
           packages = {
             inherit ebpf fw-exporter;
             default = fw-exporter;
@@ -125,5 +166,12 @@
     {
       packages = nixpkgs.lib.mapAttrs (_: o: o.packages) outputs;
       devShells = nixpkgs.lib.mapAttrs (_: o: o.devShells) outputs;
+      checks = nixpkgs.lib.mapAttrs (_: o: o.checks) outputs;
+
+      # For NixOS configurations: pkgs.fw-exporter, built with this flake's
+      # pinned nixpkgs and toolchains.
+      overlays.default = final: _: {
+        fw-exporter = self.packages.${final.stdenv.hostPlatform.system}.default;
+      };
     };
 }
