@@ -1,0 +1,9 @@
+[package]
+name = "fw-exporter"
+description = "Prometheus exporter and IPFIX exporter for a Linux nftables firewall"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tiny_http = "0.12"

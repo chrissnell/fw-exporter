@@ -1,0 +1,13 @@
+[package]
+name = "fw-exporter-common"
+description = "Types shared by the fw-exporter BPF programs and userspace"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Userspace side: map key/value traits for aya. The BPF crate builds without it.
+user = ["dep:aya"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+aya = { version = "0.16", optional = true }
