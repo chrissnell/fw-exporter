@@ -9,8 +9,9 @@ pub const USAGE: &str = "usage: fw-exporter [options]
   --host-metrics        export per-host byte and packet counters
   --tags FILE           mark-to-tag map, one \"0x01 lan_inet\" per line
   --hosts FILE          address-to-name map, one \"10.50.0.35 pitcairn\" per line
-  --nets FILE           local networks, one \"10.50.0.0/24 lan 2\" per line
-  --ipfix ADDR:PORT     send IPFIX flow records to this collector
+  --nets FILE           local networks, one \"10.50.0.0/24 lan 2 [vlan]\" per line
+                        (CIDR, interface, IPFIX ifindex); \"0.0.0.0/0 wan 1\" is the WAN
+  --ipfix ADDR:PORT     send IPFIX flow records to this collector (needs --nets)
   --ipfix-domain N      IPFIX observation domain ID (default 0)
   --no-drops            don't load the kernel drop counter BPF program
   --once                collect once, print metrics, exit (nonzero if any collector failed)

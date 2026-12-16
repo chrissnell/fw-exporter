@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::net::Ipv4Addr;
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 /// A parse error, with the 1-based line it occurred on.
@@ -31,7 +32,7 @@ pub fn load<T>(path: &Path, parse: fn(&str) -> Result<T, Error>) -> Result<T, St
 /// exporter's aggregates are indexed by it.
 pub fn parse_tags(text: &str) -> Result<Vec<(u8, String)>, Error> {
     let mut out: Vec<(u8, String)> = Vec::new();
-    records(text, 2, |line, f| {
+    records(text, 2..=2, |line, f| {
         let mark = parse_mark(f[0]).ok_or_else(|| err(line, format!("bad mark {:?}", f[0])))?;
         let name = label(line, f[1])?;
         if out.iter().any(|(m, _)| *m == mark) {
@@ -50,7 +51,7 @@ pub fn parse_tags(text: &str) -> Result<Vec<(u8, String)>, Error> {
 pub fn parse_hosts(text: &str) -> Result<Vec<(Ipv4Addr, String)>, Error> {
     let mut seen = HashMap::new();
     let mut out = Vec::new();
-    records(text, 2, |line, f| {
+    records(text, 2..=2, |line, f| {
         let addr = parse_addr(line, f[0])?;
         if let Some(prev) = seen.insert(addr, line) {
             return Err(err(line, format!("{addr} already on line {prev}")));
@@ -70,6 +71,8 @@ pub struct Net {
     pub name: String,
     /// Stable IPFIX interface index, independent of the kernel's.
     pub ifindex: u32,
+    /// 802.1Q VLAN ID for IPFIX, 0 when untagged.
+    pub vlan: u16,
 }
 
 impl Net {
@@ -114,11 +117,12 @@ impl Nets {
     }
 }
 
-/// `10.50.0.0/24 lan 2`: CIDR, interface name, IPFIX ifindex. An interface
-/// may carry several CIDRs, all with the same ifindex.
+/// `10.50.0.0/24 lan 2 [vlan]`: CIDR, interface name, IPFIX ifindex and an
+/// optional 802.1Q VLAN ID. An interface may carry several CIDRs, all with
+/// the same ifindex and VLAN.
 pub fn parse_nets(text: &str) -> Result<Nets, Error> {
     let mut nets: Vec<Net> = Vec::new();
-    records(text, 3, |line, f| {
+    records(text, 3..=4, |line, f| {
         let (a, p) = f[0]
             .split_once('/')
             .ok_or_else(|| err(line, format!("{:?} is not a CIDR", f[0])))?;
@@ -135,11 +139,22 @@ pub fn parse_nets(text: &str) -> Result<Nets, Error> {
         let ifindex = f[2]
             .parse::<u32>()
             .map_err(|_| err(line, format!("bad ifindex {:?}", f[2])))?;
+        let vlan = match f.get(3) {
+            None => 0,
+            Some(v) => v
+                .parse::<u16>()
+                .ok()
+                .filter(|&v| v < 4095)
+                .ok_or_else(|| err(line, format!("bad VLAN ID {v:?}")))?,
+        };
         if let Some(n) = nets.iter().find(|n| n.name == name && n.ifindex != ifindex) {
             return Err(err(
                 line,
                 format!("{name} already has ifindex {}", n.ifindex),
             ));
+        }
+        if let Some(n) = nets.iter().find(|n| n.name == name && n.vlan != vlan) {
+            return Err(err(line, format!("{name} already has VLAN {}", n.vlan)));
         }
         if nets.iter().any(|n| n.addr == addr && n.prefix == prefix) {
             return Err(err(line, format!("duplicate net {}", f[0])));
@@ -149,6 +164,7 @@ pub fn parse_nets(text: &str) -> Result<Nets, Error> {
             prefix,
             name,
             ifindex,
+            vlan,
         });
         Ok(())
     })?;
@@ -159,10 +175,10 @@ pub fn parse_nets(text: &str) -> Result<Nets, Error> {
 
 fn records(
     text: &str,
-    fields: usize,
+    fields: RangeInclusive<usize>,
     mut f: impl FnMut(usize, &[&str]) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let mut buf = Vec::with_capacity(fields);
+    let mut buf = Vec::with_capacity(*fields.end());
     for (i, raw) in text.lines().enumerate() {
         let line = i + 1;
         let body = raw.split_once('#').map_or(raw, |(b, _)| b);
@@ -170,8 +186,14 @@ fn records(
         buf.extend(body.split_whitespace());
         match buf.len() {
             0 => continue,
-            n if n == fields => f(line, &buf)?,
-            n => return Err(err(line, format!("expected {fields} fields, found {n}"))),
+            n if fields.contains(&n) => f(line, &buf)?,
+            n => {
+                let want = match (fields.start(), fields.end()) {
+                    (a, b) if a == b => a.to_string(),
+                    (a, b) => format!("{a} to {b}"),
+                };
+                return Err(err(line, format!("expected {want} fields, found {n}")));
+            }
         }
     }
     Ok(())

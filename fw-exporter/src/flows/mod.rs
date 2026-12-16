@@ -5,7 +5,7 @@ pub mod aggregate;
 mod render;
 pub mod state;
 
-use crate::config::{self, Nets};
+use crate::config::{self, Nets, WAN};
 use crate::ct::{Conn, Counter};
 use crate::metrics::Metric;
 use crate::opts::Opts;
@@ -75,6 +75,11 @@ pub fn config(o: &Opts) -> Result<Config, String> {
     if o.host_metrics && nets.as_ref().is_none_or(Nets::is_empty) {
         return Err("--host-metrics needs --nets with at least one network".into());
     }
+    // Exported interfaces come from --nets; without a wan line the internet
+    // side of every flow would be interface 0.
+    if o.ipfix.is_some() && nets.as_ref().and_then(Nets::wan).is_none() {
+        return Err(format!("--ipfix needs --nets with a {WAN} line"));
+    }
     Ok(Config {
         tags: tags.unwrap_or_default(),
         hosts: hosts.unwrap_or_default(),
@@ -93,6 +98,7 @@ mod linux {
     use super::{NAME, config};
     use crate::collector::Collector;
     use crate::ct::{self, Entry, Kind};
+    use crate::ipfix::exporter::{Exporter, Interfaces};
     use crate::nl::Error;
     use crate::nl::consts::NFNLGRP_CONNTRACK_DESTROY;
     use crate::nl::msg::{Msg, Msgs};
@@ -105,8 +111,15 @@ mod linux {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     pub fn ctor(o: &Opts) -> Result<Option<Box<dyn Collector>>, String> {
+        let mut state = State::new(config(o)?);
+        if let Some(to) = o.ipfix {
+            let ifs = Interfaces::new(state.nets());
+            let x = Exporter::connect(to, o.ipfix_domain, ifs)
+                .map_err(|e| format!("ipfix {to}: {e}"))?;
+            state = state.with_sink(Box::new(x));
+        }
         Ok(Some(Box::new(Flows {
-            state: State::new(config(o)?),
+            state,
             rcvbuf: o.rcvbuf,
             events: None,
             dump: None,

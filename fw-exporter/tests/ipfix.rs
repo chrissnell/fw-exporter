@@ -622,3 +622,388 @@ fn interim_start_times() {
         }
     }
 }
+
+// The exporter: conntrack entries to records, and records to datagrams.
+
+mod export {
+    use super::{Decoder, Message};
+    use fw_exporter::config::parse_nets;
+    use fw_exporter::ct::{Conn, Counter, Tuple};
+    use fw_exporter::flows::{End, Record as Delta, Sink};
+    use fw_exporter::ipfix::exporter::{
+        Exporter, Interfaces, TEMPLATE_REFRESH, Transport, records,
+    };
+    use fw_exporter::ipfix::{Direction, EndReason, Record};
+    use fw_exporter::metrics::Metric;
+    use std::io;
+    use std::net::{SocketAddrV4, UdpSocket};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    const NETS: &str = "0.0.0.0/0 wan 1\n10.50.0.0/24 lan 2\n10.50.11.0/24 guest 11 11\n";
+    const T0: u64 = 1_800_000_000_000;
+
+    fn ifs() -> Interfaces {
+        Interfaces::new(&parse_nets(NETS).unwrap())
+    }
+
+    fn ct(proto: u8, src: &str, dst: &str) -> Tuple {
+        let (s, d): (SocketAddrV4, SocketAddrV4) = (src.parse().unwrap(), dst.parse().unwrap());
+        Tuple {
+            src: *s.ip(),
+            dst: *d.ip(),
+            proto,
+            sport: s.port(),
+            dport: d.port(),
+        }
+    }
+
+    fn conn(proto: u8, orig: (&str, &str), reply: (&str, &str)) -> Conn {
+        Conn {
+            id: 1,
+            orig: ct(proto, orig.0, orig.1),
+            reply: ct(proto, reply.0, reply.1),
+            mark: 1,
+            status: 0,
+            counters: [Counter::default(); 2],
+            start_ns: 0,
+            stop_ns: 0,
+            tcp_state: None,
+        }
+    }
+
+    fn ctr(bytes: u64, packets: u64) -> Counter {
+        Counter { packets, bytes }
+    }
+
+    fn delta(c: &Conn, orig: Counter, reply: Counter, end: End) -> Delta<'_> {
+        Delta {
+            conn: c,
+            delta: [orig, reply],
+            start_ms: T0,
+            end_ms: T0 + 15_000,
+            end,
+        }
+    }
+
+    /// The fields the mapping decides: endpoints, NAT endpoints,
+    /// ingress > egress interface, VLAN.
+    fn show(r: &Record) -> String {
+        format!(
+            "{}:{} > {}:{} nat {}:{} > {}:{} if {}>{} vlan {}",
+            r.src,
+            r.sport,
+            r.dst,
+            r.dport,
+            r.nat_src,
+            r.nat_sport,
+            r.nat_dst,
+            r.nat_dport,
+            r.ingress,
+            r.egress,
+            r.vlan
+        )
+    }
+
+    fn both(c: &Conn) -> [Record; 2] {
+        let r = records(&ifs(), &delta(c, ctr(100, 2), ctr(5000, 4), End::Interim));
+        r.map(Option::unwrap)
+    }
+
+    #[test]
+    fn snat() {
+        let c = conn(
+            6,
+            ("10.50.0.20:40000", "1.1.1.1:443"),
+            ("1.1.1.1:443", "203.0.113.7:40000"),
+        );
+        let [o, r] = both(&c);
+        assert_eq!(
+            show(&o),
+            "10.50.0.20:40000 > 1.1.1.1:443 nat 203.0.113.7:40000 > 1.1.1.1:443 if 2>1 vlan 0"
+        );
+        assert_eq!(
+            show(&r),
+            "1.1.1.1:443 > 10.50.0.20:40000 nat 1.1.1.1:443 > 203.0.113.7:40000 if 1>2 vlan 0"
+        );
+        assert_eq!(
+            (o.octets, o.packets, r.octets, r.packets),
+            (100, 2, 5000, 4)
+        );
+        assert_eq!((o.proto, o.start_ms, o.end_ms), (6, T0, T0 + 15_000));
+        assert_eq!(o.reason, EndReason::ActiveTimeout);
+        assert_eq!(r.direction, Direction::Ingress);
+    }
+
+    #[test]
+    fn dnat() {
+        let c = conn(
+            6,
+            ("198.51.100.9:5555", "203.0.113.7:8443"),
+            ("10.50.11.5:443", "198.51.100.9:5555"),
+        );
+        let [o, r] = both(&c);
+        assert_eq!(
+            show(&o),
+            "198.51.100.9:5555 > 10.50.11.5:443 nat 198.51.100.9:5555 > 203.0.113.7:8443 if 1>11 vlan 0"
+        );
+        assert_eq!(
+            show(&r),
+            "10.50.11.5:443 > 198.51.100.9:5555 nat 203.0.113.7:8443 > 198.51.100.9:5555 if 11>1 vlan 11"
+        );
+    }
+
+    #[test]
+    fn hairpin() {
+        let c = conn(
+            6,
+            ("10.50.0.20:40000", "203.0.113.7:8443"),
+            ("10.50.11.5:443", "10.50.0.1:40000"),
+        );
+        let [o, r] = both(&c);
+        assert_eq!(
+            show(&o),
+            "10.50.0.20:40000 > 10.50.11.5:443 nat 10.50.0.1:40000 > 203.0.113.7:8443 if 2>11 vlan 0"
+        );
+        assert_eq!(
+            show(&r),
+            "10.50.11.5:443 > 10.50.0.20:40000 nat 203.0.113.7:8443 > 10.50.0.1:40000 if 11>2 vlan 11"
+        );
+    }
+
+    #[test]
+    fn no_nat() {
+        let c = conn(
+            17,
+            ("10.50.11.5:5353", "10.50.0.20:53"),
+            ("10.50.0.20:53", "10.50.11.5:5353"),
+        );
+        let [o, r] = both(&c);
+        assert_eq!(
+            show(&o),
+            "10.50.11.5:5353 > 10.50.0.20:53 nat 10.50.11.5:5353 > 10.50.0.20:53 if 11>2 vlan 11"
+        );
+        assert_eq!(
+            show(&r),
+            "10.50.0.20:53 > 10.50.11.5:5353 nat 10.50.0.20:53 > 10.50.11.5:5353 if 2>11 vlan 0"
+        );
+    }
+
+    #[test]
+    fn icmp_ports_carry_type_and_code() {
+        // Echo request (8/0) with id 77, rewritten to 900 by SNAT; reply 0/0.
+        let mut c = conn(
+            1,
+            ("10.50.0.20:77", "1.1.1.1:0"),
+            ("1.1.1.1:900", "203.0.113.7:0"),
+        );
+        c.orig.dport = 8 << 8;
+        let [o, r] = both(&c);
+        assert_eq!(
+            show(&o),
+            "10.50.0.20:0 > 1.1.1.1:2048 nat 203.0.113.7:0 > 1.1.1.1:0 if 2>1 vlan 0"
+        );
+        assert_eq!(
+            show(&r),
+            "1.1.1.1:0 > 10.50.0.20:0 nat 1.1.1.1:0 > 203.0.113.7:0 if 1>2 vlan 0"
+        );
+    }
+
+    #[test]
+    fn zero_deltas_are_skipped() {
+        let c = conn(
+            17,
+            ("10.50.0.20:5000", "1.1.1.1:53"),
+            ("1.1.1.1:53", "203.0.113.7:5000"),
+        );
+        let z = Counter::default();
+        let one = |o, r, end| records(&ifs(), &delta(&c, o, r, end)).map(|r| r.is_some());
+        assert_eq!(one(ctr(60, 1), z, End::Interim), [true, false]);
+        assert_eq!(one(z, ctr(60, 1), End::Interim), [false, true]);
+        assert_eq!(
+            one(z, z, End::Final),
+            [false, false],
+            "a bare end carries nothing"
+        );
+        let [o, _] = records(&ifs(), &delta(&c, ctr(60, 1), z, End::Final));
+        assert_eq!(o.unwrap().reason, EndReason::IdleTimeout);
+        let t = conn(
+            6,
+            ("10.50.0.20:5000", "1.1.1.1:443"),
+            ("1.1.1.1:443", "203.0.113.7:5000"),
+        );
+        let [o, _] = records(&ifs(), &delta(&t, ctr(60, 1), z, End::Final));
+        assert_eq!(o.unwrap().reason, EndReason::EndOfFlowDetected);
+    }
+
+    /// Captures datagrams; fails every send while `down` is set.
+    #[derive(Clone, Default)]
+    struct Wire {
+        sent: Arc<Mutex<Vec<Vec<u8>>>>,
+        down: Arc<Mutex<bool>>,
+    }
+
+    impl Transport for Wire {
+        fn send(&mut self, msg: &[u8]) -> io::Result<()> {
+            if *self.down.lock().unwrap() {
+                return Err(io::ErrorKind::ConnectionRefused.into());
+            }
+            self.sent.lock().unwrap().push(msg.to_vec());
+            Ok(())
+        }
+    }
+
+    impl Wire {
+        fn take(&self, d: &mut Decoder) -> Vec<Message> {
+            let sent = std::mem::take(&mut *self.sent.lock().unwrap());
+            sent.iter().map(|m| d.decode(m)).collect()
+        }
+    }
+
+    /// A clock the test moves by hand.
+    fn clock() -> (impl FnMut() -> Instant + Send, Arc<AtomicU64>) {
+        let base = Instant::now();
+        let ms = Arc::new(AtomicU64::new(0));
+        let m = ms.clone();
+        (
+            move || base + Duration::from_millis(m.load(Ordering::Relaxed)),
+            ms,
+        )
+    }
+
+    fn udp(c: &Conn, n: u64) -> Delta<'_> {
+        delta(c, ctr(100 * n, n), Counter::default(), End::Interim)
+    }
+
+    fn counter(x: &impl Sink, name: &str) -> f64 {
+        let mut out: Vec<Metric> = Vec::new();
+        x.metrics(&mut out);
+        out.iter().find(|m| m.name == name).unwrap().samples[0].1
+    }
+
+    #[test]
+    fn template_on_start_and_every_30s() {
+        let wire = Wire::default();
+        let (clk, ms) = clock();
+        let mut x = Exporter::new(wire.clone(), clk, 9, ifs());
+        let mut d = Decoder::default();
+        let c = conn(
+            17,
+            ("10.50.0.20:5000", "1.1.1.1:53"),
+            ("1.1.1.1:53", "203.0.113.7:5000"),
+        );
+        let shape = |m: &[Message]| -> Vec<(usize, usize)> {
+            m.iter().map(|m| (m.templates, m.records.len())).collect()
+        };
+
+        x.flush(T0);
+        let m = wire.take(&mut d);
+        assert_eq!(
+            shape(&m),
+            [(1, 0)],
+            "a quiet start still sends the template"
+        );
+        assert_eq!(m[0].domain, 9);
+
+        x.flush(T0);
+        assert!(wire.take(&mut d).is_empty(), "nothing due, nothing sent");
+
+        ms.store(29_999, Ordering::Relaxed);
+        x.record(&udp(&c, 1));
+        x.flush(T0);
+        assert_eq!(shape(&wire.take(&mut d)), [(0, 1)]);
+
+        ms.store(30_000, Ordering::Relaxed);
+        x.record(&udp(&c, 1));
+        x.flush(T0);
+        assert_eq!(
+            shape(&wire.take(&mut d)),
+            [(1, 1)],
+            "refresh leads the next message"
+        );
+
+        // A lost template stays due.
+        ms.store(60_000, Ordering::Relaxed);
+        *wire.down.lock().unwrap() = true;
+        x.record(&udp(&c, 1));
+        x.flush(T0);
+        *wire.down.lock().unwrap() = false;
+        ms.store(61_000, Ordering::Relaxed);
+        x.record(&udp(&c, 1));
+        x.flush(T0);
+        let m = wire.take(&mut d);
+        assert_eq!(shape(&m), [(1, 1)]);
+        assert_eq!(m[0].seq, 3, "the dropped record is a sequence gap");
+
+        assert_eq!(counter(&x, "fw_ipfix_templates_sent_total"), 3.0);
+        assert_eq!(counter(&x, "fw_ipfix_records_total"), 3.0);
+        assert_eq!(counter(&x, "fw_ipfix_send_errors_total"), 1.0);
+        assert_eq!(TEMPLATE_REFRESH, Duration::from_secs(30));
+    }
+
+    #[test]
+    fn full_message_is_sent_before_the_tick_ends() {
+        let wire = Wire::default();
+        let (clk, _) = clock();
+        let mut x = Exporter::new(wire.clone(), clk, 0, ifs());
+        let mut d = Decoder::default();
+        let c = conn(
+            17,
+            ("10.50.0.20:5000", "1.1.1.1:53"),
+            ("1.1.1.1:53", "203.0.113.7:5000"),
+        );
+        // 17 records fit beside the template, 18 without it.
+        for n in 1..=17 {
+            x.record(&udp(&c, n));
+        }
+        assert!(wire.sent.lock().unwrap().is_empty());
+        for n in 18..=40 {
+            x.record(&udp(&c, n));
+        }
+        let m = wire.take(&mut d);
+        let shape: Vec<_> = m
+            .iter()
+            .map(|m| (m.templates, m.records.len(), m.seq))
+            .collect();
+        assert_eq!(shape, [(1, 17, 0), (0, 18, 17)]);
+        x.flush(T0);
+        let m = wire.take(&mut d);
+        assert_eq!((m[0].templates, m[0].records.len(), m[0].seq), (0, 5, 35));
+        let octets: Vec<u64> = m[0].records.iter().map(|r| r.octets).collect();
+        assert_eq!(
+            octets,
+            [3600, 3700, 3800, 3900, 4000],
+            "order kept across messages"
+        );
+        assert_eq!(counter(&x, "fw_ipfix_records_total"), 40.0);
+    }
+
+    #[test]
+    fn loopback_datagram_decodes() {
+        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut x = Exporter::connect(rx.local_addr().unwrap(), 42, ifs()).unwrap();
+        let c = conn(
+            6,
+            ("10.50.0.20:40000", "1.1.1.1:443"),
+            ("1.1.1.1:443", "203.0.113.7:40000"),
+        );
+        x.record(&delta(&c, ctr(1200, 10), ctr(64_000, 50), End::Final));
+        x.flush(T0);
+        let mut buf = [0u8; 2048];
+        let n = rx.recv(&mut buf).unwrap();
+        let m = Decoder::default().decode(&buf[..n]);
+        assert_eq!((m.domain, m.seq, m.templates), (42, 0, 1));
+        let [o, r] = &m.records[..] else {
+            panic!("{m:?}")
+        };
+        assert_eq!(
+            show(o),
+            "10.50.0.20:40000 > 1.1.1.1:443 nat 203.0.113.7:40000 > 1.1.1.1:443 if 2>1 vlan 0"
+        );
+        assert_eq!((o.octets, r.octets, r.packets), (1200, 64_000, 50));
+        assert_eq!(r.reason, EndReason::EndOfFlowDetected);
+        assert_eq!(counter(&x, "fw_ipfix_records_total"), 2.0);
+    }
+}

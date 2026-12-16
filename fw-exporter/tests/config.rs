@@ -87,6 +87,25 @@ fn nets() {
         "wan is never internal"
     );
     assert_eq!(n.wan().unwrap().ifindex, 1);
+    assert_eq!(n.wan().unwrap().vlan, 0, "VLAN is optional");
+}
+
+#[test]
+fn net_vlans() {
+    let n = parse_nets("10.50.11.0/24 guest 11 11\n10.50.12.0/24 guest 11 11\n").unwrap();
+    assert_eq!(n.internal(Ipv4Addr::new(10, 50, 12, 9)).unwrap().vlan, 11);
+    assert_eq!(
+        parse_nets("10.50.11.0/24 guest 11 4095"),
+        Err(e(1, "bad VLAN ID \"4095\""))
+    );
+    assert_eq!(
+        parse_nets("10.50.11.0/24 guest 11 11\n10.50.12.0/24 guest 11 12"),
+        Err(e(2, "guest already has VLAN 11"))
+    );
+    assert_eq!(
+        parse_nets("10.50.11.0/24 guest"),
+        Err(e(1, "expected 3 to 4 fields, found 2"))
+    );
 }
 
 #[test]
@@ -143,6 +162,29 @@ fn flows_config_requirements() {
         flows::config(&o).err().as_deref(),
         Some("--host-metrics needs --nets with at least one network")
     );
+    let o = Opts {
+        ipfix: Some("127.0.0.1:4739".parse().unwrap()),
+        ..Opts::default()
+    };
+    assert_eq!(
+        flows::config(&o).err().as_deref(),
+        Some("--ipfix needs --nets with a wan line")
+    );
+    let nets = std::env::temp_dir().join(format!("fw-exporter-nets-{}", std::process::id()));
+    std::fs::write(&nets, "10.50.0.0/24 lan 2\n").unwrap();
+    let o = Opts {
+        nets: Some(nets.clone()),
+        ..o
+    };
+    let no_wan = flows::config(&o).err();
+    std::fs::write(&nets, "0.0.0.0/0 wan 1\n10.50.0.0/24 lan 2\n").unwrap();
+    let with_wan = flows::config(&o).is_ok();
+    std::fs::remove_file(&nets).unwrap();
+    assert_eq!(
+        no_wan.as_deref(),
+        Some("--ipfix needs --nets with a wan line")
+    );
+    assert!(with_wan);
     let o = Opts {
         tags: Some("/nonexistent/tags".into()),
         ..Opts::default()

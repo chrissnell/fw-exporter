@@ -1,9 +1,10 @@
 //! IPFIX (RFC 7011) export of conntrack flows.
 //!
-//! Records are built from plain tuples so this module stays independent of
-//! netlink; the collector maps conntrack entries into [`Flow`].
+//! Records are built from plain tuples so the encoder stays independent of
+//! netlink; [`exporter`] maps conntrack entries into [`Flow`] and sends them.
 
 pub mod encode;
+pub mod exporter;
 
 use std::net::Ipv4Addr;
 
