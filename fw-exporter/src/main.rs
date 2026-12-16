@@ -9,6 +9,8 @@ use tiny_http::{Header, Method, Response, Server};
 /// Every collector. A constructor returns `Ok(None)` when flags disable it.
 const COLLECTORS: &[Ctor] = &[
     // One `module::ctor,` line each; `#[cfg(target_os = "linux")]` above Linux-only ones.
+    #[cfg(target_os = "linux")]
+    fw_exporter::flows::ctor,
 ];
 
 fn main() -> ExitCode {

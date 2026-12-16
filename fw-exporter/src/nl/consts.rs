@@ -81,6 +81,7 @@ pub const CTA_TIMESTAMP_START: u16 = 1;
 pub const CTA_TIMESTAMP_STOP: u16 = 2;
 
 // linux/netfilter/nf_conntrack_common.h: enum ip_conntrack_status
+pub const IPS_SEEN_REPLY: u32 = 1 << 1;
 pub const IPS_ASSURED: u32 = 1 << 2;
 pub const IPS_OFFLOAD: u32 = 1 << 14;
 pub const IPS_HW_OFFLOAD: u32 = 1 << 15;

@@ -1,4 +1,4 @@
-use fw_exporter::metrics::{Families, Metric, MetricKind, render, sanitize, size_hint};
+use fw_exporter::metrics::{Families, Histogram, Metric, MetricKind, render, sanitize, size_hint};
 
 #[test]
 fn renders_gauge_with_labels() {
@@ -10,6 +10,7 @@ fn renders_gauge_with_labels() {
             (vec![("tag", "lan_inet".to_string())], 42.0),
             (vec![("tag", "iot_inet".to_string())], 357.0),
         ],
+        histograms: Vec::new(),
     }];
     let out = render(&metrics);
     assert_eq!(
@@ -119,4 +120,47 @@ fn sanitizes_names() {
     assert_eq!(sanitize("max states per rule"), "max_states_per_rule");
     assert_eq!(sanitize("rx 1024-maxB"), "rx_1024_maxb");
     assert_eq!(sanitize("__x__"), "x");
+}
+
+const BOUNDS: &[f64] = &[1.0, 5.0, 30.0];
+
+#[test]
+fn renders_histogram() {
+    let mut h = Histogram::new(BOUNDS);
+    for v in [0.5, 1.0, 4.0, 29.5, 100.0] {
+        h.observe(v);
+    }
+    let mut m = Metric::histogram("fw_flow_duration_seconds", "Flow duration");
+    m.push_histogram(&[("tag", "lan_inet")], h);
+    let out = render(&[m]);
+    assert_eq!(
+        out,
+        "# HELP fw_flow_duration_seconds Flow duration\n\
+         # TYPE fw_flow_duration_seconds histogram\n\
+         fw_flow_duration_seconds_bucket{tag=\"lan_inet\",le=\"1\"} 2\n\
+         fw_flow_duration_seconds_bucket{tag=\"lan_inet\",le=\"5\"} 3\n\
+         fw_flow_duration_seconds_bucket{tag=\"lan_inet\",le=\"30\"} 4\n\
+         fw_flow_duration_seconds_bucket{tag=\"lan_inet\",le=\"+Inf\"} 5\n\
+         fw_flow_duration_seconds_sum{tag=\"lan_inet\"} 135\n\
+         fw_flow_duration_seconds_count{tag=\"lan_inet\"} 5\n"
+    );
+    assert!(size_hint(&[Metric::histogram("x", "y")]) > 0);
+}
+
+#[test]
+fn renders_histogram_without_labels() {
+    let mut m = Metric::histogram("h", "H");
+    m.push_histogram(&[], Histogram::new(&[0.25]));
+    let out = render(&[m]);
+    assert!(out.contains("h_bucket{le=\"0.25\"} 0\nh_bucket{le=\"+Inf\"} 0\nh_sum 0\nh_count 0\n"));
+}
+
+#[test]
+fn histogram_size_hint_covers_output() {
+    let mut h = Histogram::new(BOUNDS);
+    h.observe(123456.789);
+    let mut m = Metric::histogram("fw_flow_duration_seconds", "Flow duration");
+    m.push_histogram(&[("tag", "unknown_0xff")], h);
+    let v = [m];
+    assert!(size_hint(&v) >= render(&v).len());
 }

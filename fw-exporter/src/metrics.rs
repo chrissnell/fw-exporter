@@ -8,6 +8,7 @@ pub type Labels = Vec<(&'static str, String)>;
 pub enum MetricKind {
     Gauge,
     Counter,
+    Histogram,
 }
 
 impl MetricKind {
@@ -15,6 +16,7 @@ impl MetricKind {
         match self {
             MetricKind::Gauge => "gauge",
             MetricKind::Counter => "counter",
+            MetricKind::Histogram => "histogram",
         }
     }
 }
@@ -25,6 +27,38 @@ pub struct Metric {
     pub help: &'static str,
     pub kind: MetricKind,
     pub samples: Vec<(Labels, f64)>,
+    /// Only for `MetricKind::Histogram`, rendered as `_bucket`, `_sum` and `_count`.
+    pub histograms: Vec<(Labels, Histogram)>,
+}
+
+/// Observations by upper bound. `buckets[i]` counts values in
+/// `(bounds[i-1], bounds[i]]`; rendering makes them cumulative and adds `+Inf`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Histogram {
+    pub bounds: &'static [f64],
+    pub buckets: Vec<u64>,
+    pub sum: f64,
+    pub count: u64,
+}
+
+impl Histogram {
+    /// `bounds` must be ascending and finite.
+    pub fn new(bounds: &'static [f64]) -> Self {
+        Histogram {
+            bounds,
+            buckets: vec![0; bounds.len()],
+            sum: 0.0,
+            count: 0,
+        }
+    }
+
+    pub fn observe(&mut self, v: f64) {
+        if let Some(i) = self.bounds.iter().position(|&b| v <= b) {
+            self.buckets[i] += 1;
+        }
+        self.sum += v;
+        self.count += 1;
+    }
 }
 
 impl Metric {
@@ -34,7 +68,17 @@ impl Metric {
             help,
             kind,
             samples: Vec::new(),
+            histograms: Vec::new(),
         }
+    }
+
+    pub fn histogram(name: &'static str, help: &'static str) -> Self {
+        Self::new(name, help, MetricKind::Histogram)
+    }
+
+    pub fn push_histogram(&mut self, labels: &[(&'static str, &str)], h: Histogram) {
+        let labels = labels.iter().map(|&(k, v)| (k, v.to_owned())).collect();
+        self.histograms.push((labels, h));
     }
 
     pub fn gauge(name: &'static str, help: &'static str) -> Self {
@@ -105,7 +149,15 @@ pub fn size_hint(metrics: &[Metric]) -> usize {
                     m.name.len() + l + 26
                 })
                 .sum();
-            header + samples
+            let hists: usize = m
+                .histograms
+                .iter()
+                .map(|(labels, h)| {
+                    let l: usize = labels.iter().map(|(k, v)| k.len() + v.len() + 4).sum();
+                    (h.bounds.len() + 3) * (m.name.len() + l + 40)
+                })
+                .sum();
+            header + samples + hists
         })
         .sum()
 }
@@ -122,25 +174,55 @@ pub fn render_into(out: &mut String, metrics: &[Metric]) {
         out.push_str(m.kind.as_str());
         out.push('\n');
         for (labels, value) in &m.samples {
-            out.push_str(m.name);
-            if !labels.is_empty() {
-                out.push('{');
-                for (i, (k, v)) in labels.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    out.push_str(k);
-                    out.push_str("=\"");
-                    escape_into(out, v, true);
-                    out.push('"');
-                }
-                out.push('}');
+            sample(out, m.name, "", labels, None, *value);
+        }
+        for (labels, h) in &m.histograms {
+            let mut cum = 0;
+            for (&le, &n) in h.bounds.iter().zip(&h.buckets) {
+                cum += n;
+                sample(out, m.name, "_bucket", labels, Some(le), cum as f64);
             }
-            out.push(' ');
-            write_value(out, *value);
-            out.push('\n');
+            sample(
+                out,
+                m.name,
+                "_bucket",
+                labels,
+                Some(f64::INFINITY),
+                h.count as f64,
+            );
+            sample(out, m.name, "_sum", labels, None, h.sum);
+            sample(out, m.name, "_count", labels, None, h.count as f64);
         }
     }
+}
+
+fn sample(out: &mut String, name: &str, suffix: &str, labels: &Labels, le: Option<f64>, v: f64) {
+    out.push_str(name);
+    out.push_str(suffix);
+    if !labels.is_empty() || le.is_some() {
+        out.push('{');
+        for (i, (k, v)) in labels.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(k);
+            out.push_str("=\"");
+            escape_into(out, v, true);
+            out.push('"');
+        }
+        if let Some(le) = le {
+            if !labels.is_empty() {
+                out.push(',');
+            }
+            out.push_str("le=\"");
+            write_value(out, le);
+            out.push('"');
+        }
+        out.push('}');
+    }
+    out.push(' ');
+    write_value(out, v);
+    out.push('\n');
 }
 
 // fmt::Write for String is infallible, so write! results are ignored.
