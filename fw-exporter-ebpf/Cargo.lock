@@ -97,10 +97,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fw-exporter-common"
+version = "0.1.0"
+
+[[package]]
 name = "fw-exporter-ebpf"
 version = "0.1.0"
 dependencies = [
  "aya-ebpf",
+ "fw-exporter-common",
 ]
 
 [[package]]

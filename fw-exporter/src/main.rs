@@ -11,6 +11,8 @@ const COLLECTORS: &[Ctor] = &[
     // One `module::ctor,` line each; `#[cfg(target_os = "linux")]` above Linux-only ones.
     #[cfg(target_os = "linux")]
     fw_exporter::flows::ctor,
+    #[cfg(target_os = "linux")]
+    fw_exporter::drops::ctor,
 ];
 
 fn main() -> ExitCode {

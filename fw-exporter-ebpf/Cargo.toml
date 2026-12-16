@@ -12,6 +12,7 @@ publish = false
 
 [dependencies]
 aya-ebpf = "0.3.0"
+fw-exporter-common = { path = "../fw-exporter-common" }
 
 [[bin]]
 name = "fw-exporter-ebpf"
