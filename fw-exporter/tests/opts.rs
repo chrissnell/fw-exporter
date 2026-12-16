@@ -47,6 +47,8 @@ fn all_flags() {
         "7",
         "--no-drops",
         "--once",
+        "--record",
+        "/tmp/rec",
     ])
     .unwrap();
     assert_eq!(
@@ -63,6 +65,7 @@ fn all_flags() {
             ipfix_domain: 7,
             drops: false,
             once: true,
+            record: Some(PathBuf::from("/tmp/rec")),
         }
     );
 }

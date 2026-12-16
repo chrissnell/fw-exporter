@@ -14,6 +14,8 @@ pub const USAGE: &str = "usage: fw-exporter [options]
   --ipfix-domain N      IPFIX observation domain ID (default 0)
   --no-drops            don't load the kernel drop counter BPF program
   --once                collect once, print metrics, exit (nonzero if any collector failed)
+  --record DIR          debug: save one raw conntrack dump and --interval seconds
+                        of destroy events to DIR, then exit
   -h, --help            show this help";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,6 +31,7 @@ pub struct Opts {
     pub ipfix_domain: u32,
     pub drops: bool,
     pub once: bool,
+    pub record: Option<PathBuf>,
 }
 
 impl Default for Opts {
@@ -45,6 +48,7 @@ impl Default for Opts {
             ipfix_domain: 0,
             drops: true,
             once: false,
+            record: None,
         }
     }
 }
@@ -77,6 +81,7 @@ impl Opts {
                 "--ipfix-domain" => o.ipfix_domain = parse(&flag, val()?)?,
                 "--no-drops" => o.drops = false,
                 "--once" => o.once = true,
+                "--record" => o.record = Some(val()?.into()),
                 "-h" | "--help" => return Err(ArgError::Help),
                 _ => return Err(ArgError::Invalid(format!("unknown argument: {flag}"))),
             }

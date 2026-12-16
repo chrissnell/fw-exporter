@@ -24,6 +24,16 @@ fn main() -> ExitCode {
         }
     };
 
+    if let Some(dir) = &o.record {
+        return match fw_exporter::record::run(dir, o.interval, o.rcvbuf) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("record: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     let mut collectors = Vec::with_capacity(COLLECTORS.len());
     for ctor in COLLECTORS {
         match ctor(&o) {
