@@ -9,6 +9,7 @@ pub mod ipfix;
 pub mod metrics;
 pub mod nl;
 pub mod opts;
+pub mod ping;
 pub mod record;
 pub mod registry;
 pub mod sched;

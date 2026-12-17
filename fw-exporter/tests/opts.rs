@@ -45,6 +45,14 @@ fn all_flags() {
         "10.0.0.5:4739",
         "--ipfix-domain",
         "7",
+        "--ping",
+        "gateway",
+        "--ping",
+        "fe80::1%wan",
+        "--ping-interval",
+        "0.5",
+        "--ping-timeout",
+        "2",
         "--no-drops",
         "--once",
         "--record",
@@ -63,6 +71,9 @@ fn all_flags() {
             nets: Some(PathBuf::from("/etc/fw/nets")),
             ipfix: Some("10.0.0.5:4739".parse().unwrap()),
             ipfix_domain: 7,
+            ping: vec!["gateway".parse().unwrap(), "fe80::1%wan".parse().unwrap()],
+            ping_interval: Duration::from_millis(500),
+            ping_timeout: Duration::from_secs(2),
             drops: false,
             once: true,
             record: Some(PathBuf::from("/tmp/rec")),
@@ -103,4 +114,9 @@ fn rejects_bad_input() {
     assert!(invalid(&["--listen", "localhost"]).contains("--listen"));
     assert!(invalid(&["--ipfix", "collector:4739"]).contains("--ipfix"));
     assert!(invalid(&["--ipfix-domain", "4294967296"]).contains("--ipfix-domain"));
+    assert!(invalid(&["--ping", "router.lan"]).contains("not an IP address"));
+    assert!(invalid(&["--ping", "10.0.0.1%wan"]).contains("only for IPv6"));
+    assert!(invalid(&["--ping-interval", "0"]).contains("--ping-interval must be"));
+    assert!(invalid(&["--ping-interval", "NaN"]).contains("--ping-interval must be"));
+    assert!(invalid(&["--ping-timeout", "-1"]).contains("--ping-timeout must be"));
 }

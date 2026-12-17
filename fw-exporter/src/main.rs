@@ -13,6 +13,8 @@ const COLLECTORS: &[Ctor] = &[
     fw_exporter::flows::ctor,
     #[cfg(target_os = "linux")]
     fw_exporter::drops::ctor,
+    #[cfg(target_os = "linux")]
+    fw_exporter::ping::ctor,
 ];
 
 fn main() -> ExitCode {

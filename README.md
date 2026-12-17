@@ -9,6 +9,8 @@ who is using the WAN, and what is the kernel dropping.
 - **IPFIX**: the same flow records exported to a flow collector.
 - **Drops**: kernel packet drops by reason and interface, counted by an eBPF
   program on `skb:kfree_skb`.
+- **Ping**: ICMP latency and loss to the upstream gateway (or any address),
+  for smokeping-style graphs.
 
 No async runtime: each collector owns one thread and publishes to a shared
 registry once per interval; `GET /metrics` renders it.
@@ -27,6 +29,11 @@ fw-exporter [options]
                         (CIDR, interface, IPFIX ifindex); "0.0.0.0/0 wan 1" is the WAN
   --ipfix ADDR:PORT     send IPFIX flow records to this collector (needs --nets)
   --ipfix-domain N      IPFIX observation domain ID (default 0)
+  --ping TARGET         measure ICMP echo latency and loss to TARGET; repeatable.
+                        "gateway" or "gateway6" follow the default route's
+                        next hop; else an address ("fe80::1%wan" for link-local)
+  --ping-interval SECS  time between pings to each target (default 1)
+  --ping-timeout SECS   wait for a reply before counting a loss (default 1)
   --no-drops            don't load the kernel drop counter BPF program
   --once                collect once, print metrics, exit (nonzero if any collector failed)
   --record DIR          debug: save one raw conntrack dump and --interval seconds
@@ -76,6 +83,47 @@ would be the WAN address.
 `type << 8 | code` of that record's direction (request type on the client
 record, reply type on the server record): the NetFlow convention, equal to
 `icmpTypeCodeIPv4`. The NAT ports are 0 and the echo ID is not exported.
+
+## Ping
+
+`--ping gateway` pings the next hop of the main table's IPv4 default route
+(`gateway6` for IPv6), re-read before every ping, so a DHCP change is followed
+and a lost default route shows up as loss. A point-to-point default with no
+gateway (`dev ppp0`) doesn't resolve; give the peer's address instead. Each
+target is labelled `target` with the argument as given.
+
+| Metric | |
+|---|---|
+| `fw_ping_rtt_seconds` | histogram of reply RTTs, 100µs to `--ping-timeout`, four buckets per doubling; `_count` is replies |
+| `fw_ping_sent_total`, `fw_ping_lost_total` | requests sent; requests unanswered within the timeout or that couldn't be sent |
+| `fw_ping_window_rtt_seconds{quantile}` | min (`0`), 0.1, 0.25, median, 0.75, 0.9 and max (`1`) RTT of the last `--interval` |
+| `fw_ping_window_loss_ratio` | lost fraction of the last `--interval` |
+| `fw_ping_target_info{address,interface}` | where the target currently resolves |
+
+The window gauges are absent for a window with no replies, which leaves a gap
+in the RTT lines while the loss ratio reads 1. They suit a scrape interval
+equal to `--interval`; the histogram and counters work at any scrape interval.
+
+Smokeping-style panel, with the smoke as fills between quantile pairs:
+
+```
+fw_ping_window_rtt_seconds{target="gateway"}             # one series per quantile
+fw_ping_window_loss_ratio{target="gateway"}              # right axis, or colour the median by it
+```
+
+Or from the histogram, over any range:
+
+```
+histogram_quantile(0.5, rate(fw_ping_rtt_seconds_bucket{target="gateway"}[$__rate_interval]))
+sum by (le) (increase(fw_ping_rtt_seconds_bucket{target="gateway"}[$__interval]))   # heatmap
+rate(fw_ping_lost_total[$__rate_interval])
+  / (rate(fw_ping_lost_total[$__rate_interval]) + rate(fw_ping_rtt_seconds_count[$__rate_interval]))
+```
+
+Pings go out on an unprivileged ICMP socket when the process's group is in
+`net.ipv4.ping_group_range` (systemd's default allows every group), and on a
+raw socket otherwise, which needs `CAP_NET_RAW`. Without either, the `ping`
+collector reports down with that error.
 
 ## Layout
 

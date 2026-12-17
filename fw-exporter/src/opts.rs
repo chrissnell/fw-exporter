@@ -1,3 +1,4 @@
+use crate::ping::Target;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -13,6 +14,11 @@ pub const USAGE: &str = "usage: fw-exporter [options]
                         (CIDR, interface, IPFIX ifindex); \"0.0.0.0/0 wan 1\" is the WAN
   --ipfix ADDR:PORT     send IPFIX flow records to this collector (needs --nets)
   --ipfix-domain N      IPFIX observation domain ID (default 0)
+  --ping TARGET         measure ICMP echo latency and loss to TARGET; repeatable.
+                        \"gateway\" or \"gateway6\" follow the default route's
+                        next hop; else an address (\"fe80::1%wan\" for link-local)
+  --ping-interval SECS  time between pings to each target (default 1)
+  --ping-timeout SECS   wait for a reply before counting a loss (default 1)
   --no-drops            don't load the kernel drop counter BPF program
   --once                collect once, print metrics, exit (nonzero if any collector failed)
   --record DIR          debug: save one raw conntrack dump and --interval seconds
@@ -30,6 +36,9 @@ pub struct Opts {
     pub nets: Option<PathBuf>,
     pub ipfix: Option<SocketAddr>,
     pub ipfix_domain: u32,
+    pub ping: Vec<Target>,
+    pub ping_interval: Duration,
+    pub ping_timeout: Duration,
     pub drops: bool,
     pub once: bool,
     pub record: Option<PathBuf>,
@@ -47,6 +56,9 @@ impl Default for Opts {
             nets: None,
             ipfix: None,
             ipfix_domain: 0,
+            ping: Vec::new(),
+            ping_interval: Duration::from_secs(1),
+            ping_timeout: Duration::from_secs(1),
             drops: true,
             once: false,
             record: None,
@@ -80,6 +92,13 @@ impl Opts {
                 "--nets" => o.nets = Some(val()?.into()),
                 "--ipfix" => o.ipfix = Some(parse(&flag, val()?)?),
                 "--ipfix-domain" => o.ipfix_domain = parse(&flag, val()?)?,
+                "--ping" => o.ping.push(
+                    val()?
+                        .parse()
+                        .map_err(|e| ArgError::Invalid(format!("{flag}: {e}")))?,
+                ),
+                "--ping-interval" => o.ping_interval = secs(&flag, val()?, 0.01)?,
+                "--ping-timeout" => o.ping_timeout = secs(&flag, val()?, 0.001)?,
                 "--no-drops" => o.drops = false,
                 "--once" => o.once = true,
                 "--record" => o.record = Some(val()?.into()),
@@ -99,6 +118,17 @@ impl Opts {
         }
         Ok(o)
     }
+}
+
+/// Fractional seconds between `min` and an hour.
+fn secs(flag: &str, s: String, min: f64) -> Result<Duration, ArgError> {
+    let v: f64 = parse(flag, s)?;
+    if !(min..=3600.0).contains(&v) {
+        return Err(ArgError::Invalid(format!(
+            "{flag} must be between {min} and 3600 seconds"
+        )));
+    }
+    Ok(Duration::from_secs_f64(v))
 }
 
 fn parse<T: std::str::FromStr>(flag: &str, s: String) -> Result<T, ArgError> {
